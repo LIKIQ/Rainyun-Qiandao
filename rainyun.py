@@ -1925,6 +1925,14 @@ def run_all_accounts():
         smtp_from = (os.getenv("SMTP_FROM") or "").strip()
         smtp_allow_insecure = (os.getenv("SMTP_ALLOW_INSECURE") or "").strip().lower() == "true"
 
+        # 四个必填项缺任何一个，邮件通知都会被静默跳过，这是"收不到邮件又查不到原因"的
+        # 高频来源；只在填了一部分时告警，全空视为未启用邮件通知，不产生日志噪音
+        smtp_required = {'SMTP_HOST': smtp_host, 'SMTP_PORT': smtp_port,
+                         'SMTP_USER': smtp_user, 'SMTP_PASS': smtp_pass}
+        smtp_missing = [key for key, value in smtp_required.items() if not value]
+        if smtp_missing and len(smtp_missing) < len(smtp_required):
+            logger.warning(f"邮件通知配置不完整，缺少 {', '.join(smtp_missing)}，已跳过邮件通知")
+
         if smtp_host and smtp_port and smtp_user and smtp_pass:
             # 如果没填收件人，默认发给第一个签到账号（如果它是邮箱的话）
             if not smtp_to and accounts:
