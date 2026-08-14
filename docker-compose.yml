@@ -46,17 +46,24 @@ services:
       - SMTP_USER=${SMTP_USER}
       - SMTP_PASS=${SMTP_PASS}
       - SMTP_TO=${SMTP_TO}
+      - SMTP_FROM=${SMTP_FROM}
+      - SMTP_ALLOW_INSECURE=${SMTP_ALLOW_INSECURE:-false}
       # 运行模式配置
       - RUN_MODE=once
       # 可选配置
       - DEBUG=${DEBUG:-false}
       - MAX_DELAY=${MAX_DELAY:-5}
       - TIMEOUT=${TIMEOUT:-15000}
+      - MAX_WORKERS=${MAX_WORKERS:-3}
+      - CHECKIN_MAX_RETRIES=${CHECKIN_MAX_RETRIES:-2}
       # Python环境配置
       - PYTHONUNBUFFERED=1
       - TZ=Asia/Shanghai
       # 截图嵌入策略 (all / failed_only / none)
       - SCREENSHOT_MODE=${SCREENSHOT_MODE:-failed_only}
+      # 代理与截图压缩（可选）
+      - PROXY_API_URL=${PROXY_API_URL}
+      - TINYPNG_API_KEY=${TINYPNG_API_KEY}
     volumes:
       # 挂载临时目录（用于验证码图片）
       - ./temp:/app/temp
@@ -100,6 +107,8 @@ services:
       - SMTP_USER=${SMTP_USER}
       - SMTP_PASS=${SMTP_PASS}
       - SMTP_TO=${SMTP_TO}
+      - SMTP_FROM=${SMTP_FROM}
+      - SMTP_ALLOW_INSECURE=${SMTP_ALLOW_INSECURE:-false}
       # 运行模式配置
       - RUN_MODE=schedule
       - SCHEDULE_TIME=${SCHEDULE_TIME:-08:00}
@@ -107,11 +116,16 @@ services:
       - DEBUG=${DEBUG:-false}
       - MAX_DELAY=${MAX_DELAY:-5}
       - TIMEOUT=${TIMEOUT:-15000}
+      - MAX_WORKERS=${MAX_WORKERS:-3}
+      - CHECKIN_MAX_RETRIES=${CHECKIN_MAX_RETRIES:-2}
       # Python环境配置
       - PYTHONUNBUFFERED=1
       - TZ=Asia/Shanghai
       # 截图嵌入策略 (all / failed_only / none)
       - SCREENSHOT_MODE=${SCREENSHOT_MODE:-failed_only}
+      # 代理与截图压缩（可选）
+      - PROXY_API_URL=${PROXY_API_URL}
+      - TINYPNG_API_KEY=${TINYPNG_API_KEY}
     volumes:
       # 挂载日志目录（用于日志轮转和持久化）
       - ./logs:/app/logs

@@ -378,54 +378,107 @@ class DingTalkProvider(NotificationProvider):
 
 class EmailProvider(NotificationProvider):
     """邮件推送渠道"""
-    MAX_BYTES = 0  # 无限制
-    CONTENT_KEYS = ['html_email', 'html_full']
+    # 邮件正文内嵌 base64 截图，SMTP 传输会再编码膨胀（约 1.37 倍），
+    # 5MB 正文约对应 7MB 报文，低于主流邮箱 10MB 消息上限；超限时按降级链自动换无截图版本
+    MAX_BYTES = 5 * 1024 * 1024
+    CONTENT_KEYS = ['html_email', 'html_full', 'html_lite', 'summary_html']
+    TIMEOUT = 30  # 连接与发送超时（秒），避免 SMTP 不可达时阻塞程序退出
 
-    def __init__(self, host, port, user, password, to_email):
+    def __init__(self, host, port, user, password, to_email,
+                 from_email=None, allow_insecure=False):
         self.host = host
         self.port = int(port)
         self.user = user
         self.password = password
-        self.to_email = to_email
+        # 支持逗号/分号分隔的多收件人
+        raw_recipients = (to_email or '').replace(';', ',')
+        self.recipients = [addr.strip() for addr in raw_recipients.split(',') if addr.strip()]
+        self.to_email = ', '.join(self.recipients)
+        # 发件人默认等于登录账号：QQ/163/企业邮箱要求 From 必须与授权账号一致，
+        # 否则返回 553/501 拒收；确有差异时用 SMTP_FROM 显式指定
+        self.from_email = (from_email or user or '').strip()
+        self.allow_insecure = allow_insecure
 
     def send(self, title, context):
         import smtplib
+        import socket
         from email.mime.text import MIMEText
         from email.mime.multipart import MIMEMultipart
         from email.header import Header
-        
+        from email.utils import formataddr, formatdate, make_msgid
+
+        if not self.recipients:
+            logging.error("Email 未配置有效收件人，跳过发送")
+            return False
+
         content = self.select_content(context)
-        
+        server = None
         try:
             message = MIMEMultipart()
-            message['From'] = f"Rainyun-Qiandao <{self.user}>"
+            message['From'] = formataddr(('Rainyun-Qiandao', self.from_email))
             message['To'] = self.to_email
             message['Subject'] = Header(title, 'utf-8')
-            
+            # 缺少 Date / Message-ID 会显著提高被判垃圾邮件的概率
+            message['Date'] = formatdate(localtime=True)
+            domain = self.from_email.split('@')[-1] if '@' in self.from_email else None
+            message['Message-ID'] = make_msgid(domain=domain)
+
             message.attach(MIMEText(content, 'html', 'utf-8'))
-            
-            logging.info(f"Sending Email notification to {self.to_email}")
-            
-            # 连接 SMTP 服务器
+
+            logging.info(f"Sending Email notification to {self.to_email} via {self.host}:{self.port}")
+
             if self.port == 465:
-                server = smtplib.SMTP_SSL(self.host, self.port)
+                # 隐式 TLS
+                server = smtplib.SMTP_SSL(self.host, self.port, timeout=self.TIMEOUT)
             else:
-                server = smtplib.SMTP(self.host, self.port)
-                # 尝试启用 TLS
-                try:
+                server = smtplib.SMTP(self.host, self.port, timeout=self.TIMEOUT)
+                server.ehlo()
+                if server.has_extn('starttls'):
+                    # starttls 失败必须中断：静默降级会让授权码明文上网
                     server.starttls()
-                except:
-                    pass
-            
+                    server.ehlo()
+                elif not self.allow_insecure:
+                    logging.error(
+                        f"SMTP 服务器 {self.host}:{self.port} 不支持 STARTTLS，"
+                        "为避免账号密码明文传输已中止发送；"
+                        "如确认是内网可信服务器，可设置 SMTP_ALLOW_INSECURE=true 强制继续"
+                    )
+                    return False
+                else:
+                    logging.warning("SMTP 服务器不支持 STARTTLS，已按 SMTP_ALLOW_INSECURE=true 以明文继续")
+
             server.login(self.user, self.password)
-            server.sendmail(self.user, [self.to_email], message.as_string())
-            server.quit()
-            
+            server.sendmail(self.from_email, self.recipients, message.as_string())
+
             logging.info("Email notification sent successfully")
             return True
-        except Exception as e:
+        except smtplib.SMTPAuthenticationError as e:
+            logging.error(f"SMTP 认证失败（请检查 SMTP_USER / SMTP_PASS，多数邮箱需要授权码而非登录密码）: {e}")
+            return False
+        except smtplib.SMTPSenderRefused as e:
+            logging.error(f"SMTP 拒绝发件人 {self.from_email}（发件人须与授权账号一致，可用 SMTP_FROM 指定）: {e}")
+            return False
+        except smtplib.SMTPRecipientsRefused as e:
+            logging.error(f"SMTP 拒绝全部收件人（请检查 SMTP_TO）: {e}")
+            return False
+        except smtplib.SMTPDataError as e:
+            logging.error(f"SMTP 拒收邮件内容（常见原因：邮件体积超限或被判定为垃圾邮件）: {e}")
+            return False
+        except (socket.timeout, TimeoutError) as e:
+            logging.error(f"SMTP 超时（{self.TIMEOUT}s，请检查 SMTP_HOST / SMTP_PORT 及网络出口是否放通）: {e}")
+            return False
+        except (OSError, smtplib.SMTPException) as e:
             logging.error(f"Error sending Email notification: {e}")
             return False
+        finally:
+            if server is not None:
+                try:
+                    server.quit()
+                except Exception:
+                    try:
+                        server.close()
+                    except Exception:
+                        pass
 
 class NotificationManager:
     """通知管理器"""
@@ -938,49 +991,6 @@ def parse_proxy_response(response_text):
                 return proxy
     
     return None
-
-
-# 雨云拦截探测结果缓存（避免重试时反复吃 8s timeout）
-# 拦截通常持续较久，缓存命中可让重试跳过重复探测；未拦截时不缓存，让重试有机会重新探测
-_blocked_cache = {'blocked': None, 'expire_at': 0}
-_BLOCKED_CACHE_TTL = 300  # 5 分钟
-
-
-def check_rainyun_blocked(timeout=8):
-    """
-    检测当前网络环境是否被雨云拦截（海外 IP 无法访问 app.rainyun.com）。
-    直连请求 app.rainyun.com，连接失败或超时则认为被拦截。
-    被拦截的结果缓存 5 分钟（拦截通常持续较久，避免重试时反复吃 8s timeout）；
-    未拦截的结果不缓存（让重试有机会重新探测，应对拦截恢复后切回直连）。
-    :param timeout: 请求超时时间（秒）
-    :return: True 表示被拦截（需要代理），False 表示可直连
-    """
-    import time as _time
-    # 命中缓存：被拦截且未过期，直接返回，跳过 8s timeout 探测
-    if _blocked_cache['blocked'] is True and _time.time() < _blocked_cache['expire_at']:
-        logger.debug("雨云拦截探测命中缓存（被拦截），跳过重复探测")
-        return True
-
-    import requests
-    try:
-        resp = requests.get("https://app.rainyun.com/", timeout=timeout, allow_redirects=False)
-        if resp.status_code in (200, 301, 302):
-            return False
-        logger.warning(f"直连 app.rainyun.com 返回异常状态码 {resp.status_code}，疑似被拦截")
-        _blocked_cache['blocked'] = True
-        _blocked_cache['expire_at'] = _time.time() + _BLOCKED_CACHE_TTL
-        return True
-    except (requests.ConnectionError, requests.Timeout, requests.exceptions.SSLError) as e:
-        # 连接被拒/超时/SSL握手失败是拦截的可靠信号
-        logger.warning(f"直连 app.rainyun.com 连接失败，疑似海外 IP 被拦截: {e}")
-        _blocked_cache['blocked'] = True
-        _blocked_cache['expire_at'] = _time.time() + _BLOCKED_CACHE_TTL
-        return True
-    except Exception as e:
-        # 其他异常（DNS 抖动、临时网络毛刺、库内部错误等）不能可靠判断为拦截，
-        # 按"未被拦截"处理走直连，避免偶发网络问题误触发慢代理分支
-        logger.warning(f"直连 app.rainyun.com 探测时发生非连接类异常，按未拦截处理（走直连）: {e}")
-        return False
 
 
 def validate_proxy(proxy, timeout=5, max_response_time=3):
@@ -1905,12 +1915,16 @@ def run_all_accounts():
             notification_manager.add_provider(DingTalkProvider(dingtalk_token, dingtalk_secret))
             
         # 注册 Email
-        smtp_host = os.getenv("SMTP_HOST")
-        smtp_port = os.getenv("SMTP_PORT")
-        smtp_user = os.getenv("SMTP_USER")
-        smtp_pass = os.getenv("SMTP_PASS")
-        smtp_to = os.getenv("SMTP_TO")
-        
+        # 统一 strip：.env / docker-compose 传值常带首尾空白或引号，
+        # 未清理会导致 int(port) 抛 ValueError 直接弄挂整个通知流程
+        smtp_host = (os.getenv("SMTP_HOST") or "").strip()
+        smtp_port = (os.getenv("SMTP_PORT") or "").strip().strip('"').strip("'").strip()
+        smtp_user = (os.getenv("SMTP_USER") or "").strip()
+        smtp_pass = (os.getenv("SMTP_PASS") or "").strip()
+        smtp_to = (os.getenv("SMTP_TO") or "").strip()
+        smtp_from = (os.getenv("SMTP_FROM") or "").strip()
+        smtp_allow_insecure = (os.getenv("SMTP_ALLOW_INSECURE") or "").strip().lower() == "true"
+
         if smtp_host and smtp_port and smtp_user and smtp_pass:
             # 如果没填收件人，默认发给第一个签到账号（如果它是邮箱的话）
             if not smtp_to and accounts:
@@ -1918,10 +1932,16 @@ def run_all_accounts():
                 if '@' in first_account:
                     smtp_to = first_account
                     logger.info(f"配置提示: 未填写 SMTP_TO，将使用第一个雨云账号 ({smtp_to}) 作为收件人")
-            
-            if smtp_to:
+
+            if not (smtp_port.isdigit() and 1 <= int(smtp_port) <= 65535):
+                logger.error(f"SMTP_PORT 配置无效（{smtp_port!r}），已跳过邮件通知；常见值：465(SSL) / 587(TLS)")
+            elif smtp_to:
                 logger.info("Configuring Email provider...")
-                notification_manager.add_provider(EmailProvider(smtp_host, smtp_port, smtp_user, smtp_pass, smtp_to))
+                notification_manager.add_provider(EmailProvider(
+                    smtp_host, smtp_port, smtp_user, smtp_pass, smtp_to,
+                    from_email=smtp_from, allow_insecure=smtp_allow_insecure))
+            else:
+                logger.warning("SMTP 已配置但没有有效收件人（SMTP_TO 为空且首个雨云账号不是邮箱），已跳过邮件通知")
             
         # 发送通知
         if notification_manager.providers:
@@ -3470,6 +3490,8 @@ def load_cookies(driver, account_id):
 def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_proxies=None):
     """执行签到任务
 
+    本函数强制走国内代理，无可用代理时直接返回失败（proxy_failed=True）以触发换代理重试。
+
     :param failed_proxies: 本轮重试内已失败过的代理集合（"ip:port" 字符串），
                             重新抓取代理时跳过这些 IP，避免反复命中同一个慢代理。
     """
@@ -3507,38 +3529,44 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
         logger_adapter.info(f"开始执行签到任务...")
         
         # 获取代理IP（每个账号单独获取）
+        # 硬性默认走国内代理：雨云的 IP 拦截策略是动态的，直连探测放行后浏览器仍可能被拒连，
+        # 因此不再做可达性探测，统一走代理。
+        # 优先级：PROXY_API_URL 自建接口 → 复用上次代理 → 抓取国内免费代理。
         proxy_api_url = os.getenv("PROXY_API_URL", "").strip()
         if proxy_api_url:
             # 优先使用配置的代理接口（付费/自建）
             proxy = get_proxy_ip()
-            if proxy:
-                # 验证代理可用性
-                if validate_proxy(proxy):
-                    logger_adapter.info(f"代理 {proxy} 验证通过，将使用此代理")
-                else:
-                    logger_adapter.warning(f"代理 {proxy} 验证失败，将使用本地IP继续")
-                    proxy = None
+            if not proxy:
+                logger_adapter.warning("代理接口获取失败，回退到国内免费代理")
+            elif validate_proxy(proxy):
+                logger_adapter.info(f"代理 {proxy} 验证通过，将使用此代理")
             else:
-                logger_adapter.warning("获取代理失败，将使用本地IP继续")
-        elif check_rainyun_blocked():
-            # 实时探测 app.rainyun.com 可达性：雨云的海外 IP 拦截策略是动态的，
-            # 可能间歇性放开或收紧，因此不按环境硬编码，统一以探测结果决定是否走代理。
-            # 被拦截时自动抓取国内免费代理绕过（覆盖 GitHub Actions、海外 VPS、Docker 等）。
-            # 重试时优先复用上次的代理：换 IP 会导致服务器 Cookie 失效，
-            # 进而被迫走密码登录，而慢代理下密码登录容易超时失败。
-            if reuse_proxy:
-                if validate_proxy(reuse_proxy):
-                    proxy = reuse_proxy
-                    logger_adapter.info(f"复用上次代理: {proxy}（避免换 IP 导致 Cookie 失效）")
-                else:
-                    logger_adapter.warning(f"上次代理 {reuse_proxy} 已失效，重新抓取国内代理")
-                    proxy = get_freeproxy_ip(exclude_ips=failed_proxies)
+                logger_adapter.warning(f"代理 {proxy} 验证失败，回退到国内免费代理")
+                proxy = None
+
+        # 重试时优先复用上次代理：换 IP 会导致服务器 Cookie 失效，
+        # 进而被迫走密码登录，而慢代理下密码登录容易超时失败。
+        if not proxy and reuse_proxy:
+            if validate_proxy(reuse_proxy):
+                proxy = reuse_proxy
+                logger_adapter.info(f"复用上次代理: {proxy}（避免换 IP 导致 Cookie 失效）")
             else:
-                proxy = get_freeproxy_ip(exclude_ips=failed_proxies)
-            if proxy:
-                logger_adapter.info(f"国内代理 {proxy} 已就绪，用于绕过海外 IP 拦截")
-            else:
-                logger_adapter.warning("未获取到可用国内代理，直连可能被拒绝连接")
+                logger_adapter.warning(f"上次代理 {reuse_proxy} 已失效，重新抓取国内代理")
+
+        if not proxy:
+            proxy = get_freeproxy_ip(exclude_ips=failed_proxies)
+
+        if proxy:
+            logger_adapter.info(f"国内代理 {proxy} 已就绪")
+        else:
+            # 硬性要求走代理：抓不到可用代理时不启动浏览器，直接判失败并触发换代理重试
+            logger_adapter.error("未获取到可用国内代理，本次签到中止（将触发换代理重试）")
+            return {
+                'status': False, 'msg': '未获取到可用国内代理', 'points': 0,
+                'username': f"{current_user[:3]}***{current_user[-3:] if len(current_user) > 6 else current_user}",
+                'retries': retry_stats['count'], 'screenshot': None,
+                'proxy': None, 'proxy_failed': True
+            }
         
         logger_adapter.info("初始化 Selenium（账号专属配置）")
         driver = init_selenium(current_user, proxy=proxy)

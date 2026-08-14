@@ -89,6 +89,8 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           SMTP_TO: ${{ secrets.SMTP_TO }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          SMTP_ALLOW_INSECURE: ${{ secrets.SMTP_ALLOW_INSECURE || 'false' }}
           # 运行配置
           RUN_MODE: 'once'  # 单次运行模式，执行完就退出
           DEBUG: 'false'
@@ -97,6 +99,9 @@ jobs:
           CHECKIN_MAX_RETRIES: '3'
           # 截图嵌入策略 (all / failed_only / none)
           SCREENSHOT_MODE: ${{ secrets.SCREENSHOT_MODE || 'failed_only' }}
+          # 可选：自建代理接口与截图压缩
+          PROXY_API_URL: ${{ secrets.PROXY_API_URL }}
+          TINYPNG_API_KEY: ${{ secrets.TINYPNG_API_KEY }}
         run: |
           python rainyun.py
 
