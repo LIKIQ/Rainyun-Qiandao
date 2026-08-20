@@ -3665,7 +3665,7 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             TOAST_ERROR_XPATH = '/html/body/div[4]/div[2]/div/div/div[1]/div/div/div/div/small'
             _login_error_keywords = ("密码错误", "账号不存在", "用户名或密码", "登录失败",
                                      "账户或密码", "账号或密码", "验证失败")
-            _captcha_deadline = time.time() + 30
+            _captcha_deadline = time.time() + 60
             captcha_handled = False
             while time.time() < _captcha_deadline:
                 # 检测 URL 跳转（登录成功，无需验证码）
@@ -3709,7 +3709,7 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             dismiss_modal_confirm(driver, timeout)
 
             # 等待登录结果：轮询同时检测 URL 跳转（成功）和 toast 错误提示（密码错误）
-            # 验证码处理完成后，登录请求可能仍在进行中，继续轮询30秒
+            # 验证码处理完成后，登录请求可能仍在进行中，继续轮询60秒
             def _check_login_result(d):
                 """返回 'success' / ('error', msg) / None（继续等待）"""
                 if "/dashboard" in d.current_url or "/account" in d.current_url:
@@ -3725,7 +3725,7 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                 return None
 
             try:
-                login_outcome = WebDriverWait(driver, 30).until(_check_login_result)
+                login_outcome = WebDriverWait(driver, 60).until(_check_login_result)
                 if login_outcome == "success":
                     logger_adapter.info("登录成功！")
                     save_cookies(driver, current_user)
@@ -3744,16 +3744,16 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                         'proxy': proxy, 'proxy_failed': False
                     }
             except TimeoutException:
-                # 30秒内既没有跳转也没有 toast 错误 → 登录请求未完成 → 代理过慢
+                # 60秒内既没有跳转也没有 toast 错误 → 登录请求未完成 → 代理过慢
                 if "/auth/login" in driver.current_url:
                     if current_user in ("username", "") or current_pwd in ("password", ""):
                         fail_reason = "未配置雨云账号密码（请检查环境变量/GitHub Secrets: RAINYUN_USERNAME / RAINYUN_PASSWORD）"
                         is_proxy_fail = False
                     elif proxy:
-                        fail_reason = "代理过慢导致登录超时（30秒内无跳转且无错误提示），已标记代理失败将换新代理重试"
+                        fail_reason = "代理过慢导致登录超时（60秒内无跳转且无错误提示），已标记代理失败将换新代理重试"
                         is_proxy_fail = True
                     else:
-                        fail_reason = "登录超时（30秒内无跳转且无错误提示），请检查网络或账号密码"
+                        fail_reason = "登录超时（60秒内无跳转且无错误提示），请检查网络或账号密码"
                         is_proxy_fail = False
                 else:
                     fail_reason = f"登录后跳转异常（当前页面: {driver.current_url}）"
